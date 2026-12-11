@@ -13,11 +13,18 @@ ROOT = Path(__file__).resolve().parents[1]
 SETTINGS = json.loads((ROOT / "config/settings.json").read_text(encoding="utf-8"))
 CLUBS = json.loads((ROOT / "config/clubs.json").read_text(encoding="utf-8"))
 OUTPUT = ROOT / "docs/calendars"
+APP_VERSION = "25.10.37"
 CONFIG_URL = (
     "https://dsmulti-fcbq-public.optimalwayconsulting.com/public/app/config"
-    "?version=25.10.31&federation=fcbq"
+    f"?version={APP_VERSION}&federation=fcbq"
 )
-HEADERS = {"Accept": "application/json", "User-Agent": "Bàsquet Català/25.10.31"}
+# The public config can lag behind the current app and return an expired ESB key.
+# Keep the endpoint embedded in the current official app as a fallback.
+APP_ESB_URL = (
+    "https://d2l0gmxzwm42cq.cloudfront.net/"
+    "fcbq/1/bwGbRN5Y6JsKEXwBYfEAydJqn78qDdNM"
+)
+HEADERS = {"Accept": "application/json", "User-Agent": f"Bàsquet Català/{APP_VERSION}"}
 TEAM_CATALOG = {}
 
 
@@ -79,10 +86,32 @@ def normalize_official_match(item):
 
 def fetch_payload():
     config = get_json(CONFIG_URL)
-    base = config["CDN_ESB"].rstrip("/")
+    configured_base = config["CDN_ESB"].rstrip("/")
+    candidates = list(dict.fromkeys((configured_base, APP_ESB_URL.rstrip("/"))))
+    first_club = CLUBS[0]
+    first_club_id = str(first_club["id"])
+    errors = []
+    for candidate in candidates:
+        try:
+            first_teams = api_data(
+                candidate, f"Team/getTeamsFromClub/{first_club_id}"
+            )
+            base = candidate
+            break
+        except Exception as exc:
+            errors.append(f"{candidate}: {exc}")
+    else:
+        raise RuntimeError(
+            "No working FCBQ API endpoint. " + " | ".join(errors)
+        )
+
     for club in CLUBS:
         club_id = str(club["id"])
-        teams = api_data(base, f"Team/getTeamsFromClub/{club_id}")
+        teams = (
+            first_teams
+            if club_id == first_club_id
+            else api_data(base, f"Team/getTeamsFromClub/{club_id}")
+        )
         for team in teams:
             team_id = str(team["idSignedTeam"])
             TEAM_CATALOG[team_id] = {
